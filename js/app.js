@@ -3,7 +3,7 @@
 // ---------- Utilidades ----------
 
 // Cambiar junto con los ?v= de index.html en cada versión, así los celulares bajan la nueva.
-const VERSION = '2026.11.19';
+const VERSION = '2026.12.20';
 
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -299,6 +299,7 @@ function vistaInicio() {
       <a class="btn btn-primary" href="#fichar">${esperaPendiente(yo.id) ? 'Confirmar con el QR' : proximoTipo(yo.id) === 'entrada' ? 'Disponible: ¿qué ubicación?' : 'Cambiar ubicación o no disponible'}</a>
     </div>
     ${pend.total ? `<div class="card"><h3>Para aprobar</h3><div class="stat">${pend.total}</div><a href="#aprobaciones">Ver pedidos pendientes</a></div>` : ''}
+    ${tarjetaVacacionesInicio()}
     <div class="card">
       <h3>Mis tareas pendientes</h3>
       ${tareas.length ? tareas.map(t => `<div class="list-item">${esc(t.titulo)} <small>vence ${fmtFecha(t.vence)}</small></div>`).join('') : '<p class="muted">No tenés tareas pendientes.</p>'}
@@ -580,6 +581,66 @@ conectar.ausencias = () => {
 
 // ---------- Vacaciones ----------
 
+// Calendario por mes: todos ven las vacaciones de todos (aprobadas y pedidas).
+let mesVacaciones = null; // 'AAAA-MM'
+const COLORES_VAC = ['#2f7dd1', '#d1702f', '#2f9e5b', '#a347c2', '#c23f5e', '#1f9aa3', '#8a7a1f', '#5b5fd1'];
+function colorVac(uid) {
+  const ids = DB.todos('usuarios').map(u => u.id);
+  const i = ids.indexOf(uid);
+  return COLORES_VAC[(i < 0 ? 0 : i) % COLORES_VAC.length];
+}
+const vacacionesVigentes = () => DB.todos('vacaciones').filter(v => v.estado !== 'rechazado');
+
+function calendarioVacaciones() {
+  if (!mesVacaciones) mesVacaciones = hoyISO().slice(0, 7);
+  const [a, m] = mesVacaciones.split('-').map(Number);
+  const pad = n => String(n).padStart(2, '0');
+  const diasMes = new Date(a, m, 0).getDate();
+  const blancos = (new Date(a, m - 1, 1).getDay() + 6) % 7; // semana empieza el lunes
+  const primero = `${a}-${pad(m)}-01`, ultimo = `${a}-${pad(m)}-${pad(diasMes)}`;
+  const delMes = vacacionesVigentes().filter(v => v.desde <= ultimo && v.hasta >= primero)
+    .sort((x, y) => x.desde.localeCompare(y.desde));
+  const hoy = hoyISO();
+  let celdas = '<div class="cal-vac-dia vacio"></div>'.repeat(blancos);
+  for (let d = 1; d <= diasMes; d++) {
+    const f = `${a}-${pad(m)}-${pad(d)}`;
+    const quienes = delMes.filter(v => v.desde <= f && v.hasta >= f);
+    const finde = [0, 6].includes(new Date(a, m - 1, d).getDay());
+    celdas += `<div class="cal-vac-dia${f === hoy ? ' hoy' : ''}${finde ? ' finde' : ''}"><span class="cal-vac-num">${d}</span>${quienes.map(v =>
+      `<span class="cal-vac-chip${v.estado === 'aprobado' ? '' : ' pend'}" style="--c:${colorVac(v.usuario)}" title="${esc(nombre(v.usuario))}${v.estado === 'aprobado' ? '' : ' (pendiente)'}">${esc(nombreCorto(v.usuario))}</span>`).join('')}</div>`;
+  }
+  const personas = [...new Set(delMes.map(v => v.usuario))];
+  return `<div class="card">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <button data-mes-vac="-1" aria-label="Mes anterior">‹</button>
+      <h3 style="margin:0">${MESES[m - 1][0].toUpperCase() + MESES[m - 1].slice(1)} ${a}</h3>
+      <button data-mes-vac="1" aria-label="Mes siguiente">›</button>
+    </div>
+    <div class="cal-vac">
+      ${['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map(d => `<div class="cal-vac-cab">${d}</div>`).join('')}
+      ${celdas}
+    </div>
+    ${delMes.length ? `<div class="cal-vac-ref">${personas.map(uid => `<span class="cal-vac-chip" style="--c:${colorVac(uid)}">${esc(nombre(uid))}</span>`).join('')}
+      <span class="cal-vac-chip pend" style="--c:var(--muted)">Pendiente de aprobar</span></div>`
+      : '<p class="muted" style="margin-top:10px">Nadie tiene vacaciones este mes.</p>'}
+  </div>`;
+}
+
+function tarjetaVacacionesInicio() {
+  const hoy = hoyISO();
+  const en30 = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const vig = vacacionesVigentes();
+  const ahora = vig.filter(v => v.desde <= hoy && v.hasta >= hoy);
+  const prox = vig.filter(v => v.desde > hoy && v.desde <= en30).sort((x, y) => x.desde.localeCompare(y.desde));
+  const linea = v => `<div class="list-item"><b>${esc(nombreCorto(v.usuario))}</b> <small>${fmtFecha(v.desde)} al ${fmtFecha(v.hasta)}</small>${v.estado === 'aprobado' ? '' : ' <span class="badge warn">pendiente</span>'}</div>`;
+  return `<div class="card">
+    <h3>Vacaciones del equipo</h3>
+    ${ahora.length ? `<small>De vacaciones hoy</small>${ahora.map(linea).join('')}` : '<p class="muted">Hoy nadie está de vacaciones.</p>'}
+    ${prox.length ? `<small>Próximos 30 días</small>${prox.map(linea).join('')}` : ''}
+    <a href="#vacaciones">Ver el calendario</a>
+  </div>`;
+}
+
 function vistaVacaciones() {
   const [anio, mesNum] = hoyISO().split('-').map(Number);
   const periodo = mesNum <= 4 ? anio - 1 : anio; // próximo período o el que está en curso
@@ -594,6 +655,8 @@ function vistaVacaciones() {
     <div class="card"><h3>Pedidos o tomados</h3><div class="stat">${usados} días</div></div>
     <div class="card"><h3>Disponibles</h3><div class="stat">${Math.max(0, corresponden - usados)} días</div></div>
   </div>
+  <h2>Calendario de vacaciones del equipo</h2>
+  ${calendarioVacaciones()}
   <div class="card">
     <h3>Pedir vacaciones</h3>
     <div class="notice info">Pedilas con <b>al menos ${anticip} días de anticipación</b>. Por ley, HD tiene que confirmar las fechas 45 días antes, y las vacaciones se toman entre el 1 de octubre y el 30 de abril.</div>
@@ -608,7 +671,7 @@ function vistaVacaciones() {
   </div>
   <h2>Mis pedidos</h2>
   <div class="card">${mias.map(v => `<div class="list-item">${fmtFecha(v.desde)} al ${fmtFecha(v.hasta)} · ${diasEntre(v.desde, v.hasta) + 1} días ${badgeEstado(v.estado)}${v.avisos?.length ? `<br><small>${v.avisos.map(esc).join(' · ')}</small>` : ''}</div>`).join('') || '<p class="muted">Todavía no pediste vacaciones.</p>'}</div>
-  <h2>Calendario de vacaciones del equipo</h2>
+  <h2>Próximas vacaciones del equipo</h2>
   <div class="card table-wrap"><table>
     <thead><tr><th>Persona</th><th>Desde</th><th>Hasta</th><th>Estado</th></tr></thead>
     <tbody>${todas.map(v => `<tr><td>${esc(nombre(v.usuario))}</td><td>${fmtFecha(v.desde)}</td><td>${fmtFecha(v.hasta)}</td><td>${badgeEstado(v.estado)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No hay vacaciones próximas.</td></tr>'}</tbody>
@@ -632,6 +695,12 @@ function revisarVacaciones(u, desde, hasta) {
   return { errores, avisos, dias };
 }
 conectar.vacaciones = () => {
+  document.querySelectorAll('[data-mes-vac]').forEach(b => b.onclick = () => {
+    const [a, m] = mesVacaciones.split('-').map(Number);
+    const d = new Date(a, m - 1 + Number(b.dataset.mesVac), 1);
+    mesVacaciones = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    render();
+  });
   const form = $('#form-vac');
   const mostrar = () => {
     const { errores, avisos, dias } = revisarVacaciones(yo, form.desde.value, form.hasta.value);
